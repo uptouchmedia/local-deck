@@ -1,0 +1,77 @@
+{
+  "name": "localdeck",
+  "productName": "LocalDeck",
+  "version": "0.1.0",
+  "description": "Manage local development servers on macOS",
+  "author": "LocalDeck",
+  "main": "out/desktop/main.js",
+  "scripts": {
+    "check": "tsc --noEmit && tsc -p tsconfig.desktop.json --noEmit",
+    "build": "pnpm check && tsc -p tsconfig.desktop.json && vite build",
+    "dev": "pnpm build && electron .",
+    "start": "electron .",
+    "test": "tsc -p tsconfig.desktop.json && tsx --test tests/*.test.ts",
+    "package": "pnpm build && install-electron && electron-builder --mac dir && node scripts/sign.cjs",
+    "format": "prettier --write desktop shared src tests scripts *.json *.mts",
+    "test:desktop": "pnpm build && electron tests/smoke.cjs"
+  },
+  "build": {
+    "appId": "dev.localdeck.app",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "dist/**/*",
+      "migrations/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "icon": "build/icon.png"
+    },
+    "extraResources": [
+      {
+        "from": "out/desktop/runner.js",
+        "to": "runner.js"
+      }
+    ],
+    "electronDist": "node_modules/electron/dist"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.1",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "react": "^19",
+    "react-dom": "^19",
+    "vite": "^7",
+    "typescript": "~5.9.3",
+    "tsx": "^4",
+    "prettier": "^3",
+    "@tailwindcss/vite": "^4",
+    "tailwindcss": "^4",
+    "lucide-react": "^0.562.0",
+    "zustand": "^5",
+    "@radix-ui/react-slot": "^1",
+    "@radix-ui/react-dialog": "^1",
+    "@radix-ui/react-dropdown-menu": "^2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2",
+    "tailwind-merge": "^3",
+    "@xterm/xterm": "^6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
+    "electron": "45.8.2",
+    "electron-builder": "^26.6.0",
+    "simple-icons": "^16"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

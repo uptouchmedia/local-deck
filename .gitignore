@@ -1,0 +1,67 @@
+# Dependencies and package manager caches
+node_modules/
+.pnpm-store/
+.npm/
+.yarn/cache/
+
+# TypeScript, Vite and Electron Builder output
+out/
+dist/
+release/
+.vite/
+.cache/
+*.tsbuildinfo
+*.app/
+*.asar
+*.dmg
+*.pkg
+*.blockmap
+# Electron Builder uses these two source icons as packaging inputs.
+/build/*
+!/build/icon.png
+!/build/icon.svg
+
+# Test results and runtime data
+coverage/
+test-results/
+playwright-report/
+*.log
+*.log.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.dmp
+
+# Local environment, credentials and signing material
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+.npmrc
+.netrc
+secrets/
+.secrets/
+secrets.json
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.jks
+*.keystore
+
+# OS and editor state
+.DS_Store
+.idea/
+.vscode/
+*.swp
