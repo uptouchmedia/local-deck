@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { MoreHorizontal, X, Copy, ExternalLink } from "lucide-react";
@@ -113,16 +113,36 @@ export function Menu({ items }: { items: Choice[] }) {
     </Dropdown.Root>
   );
 }
-export function Time({ since }: { since?: number }) {
-  const [now, tick] = useState(Date.now);
-  useEffect(() => {
-    if (since) {
-      const t = setInterval(() => tick(Date.now()), 1000);
-      return () => clearInterval(t);
+let now = Date.now();
+let clock: number | undefined;
+const subscribers = new Set<() => void>();
+function subscribe(fn: () => void) {
+  subscribers.add(fn);
+  if (!clock) {
+    now = Date.now();
+    clock = window.setInterval(() => {
+      now = Date.now();
+      for (const notify of subscribers) notify();
+    }, 1000);
+  }
+  return () => {
+    subscribers.delete(fn);
+    if (!subscribers.size) {
+      clearInterval(clock);
+      clock = undefined;
     }
-  }, [since]);
+  };
+}
+function getTime() {
+  return now;
+}
+function idle() {
+  return () => {};
+}
+export function Time({ since }: { since?: number }) {
+  const current = useSyncExternalStore(since ? subscribe : idle, getTime);
   if (!since) return <>—</>;
-  const sec = Math.max(0, Math.floor((now - since) / 1000)),
+  const sec = Math.max(0, Math.floor((current - since) / 1000)),
     min = Math.floor(sec / 60),
     h = Math.floor(min / 60);
   return (
@@ -140,11 +160,8 @@ export function Time({ since }: { since?: number }) {
 export function address(p: Item) {
   return localUrl(p.url, p.runtime.actual || p.port).replace(/\/$/, "");
 }
-export function rowUrl(row: Listener, projects: Item[]) {
-  return localUrl(
-    projects.find((x) => x.id === row.projectId)?.url || "http://localhost",
-    row.port,
-  );
+export function rowUrl(row: Listener, project?: Item) {
+  return localUrl(project?.url || "http://localhost", row.port);
 }
 export function copy(text: string) {
   return run(() => navigator.clipboard.writeText(text), "Copied to clipboard");

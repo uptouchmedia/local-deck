@@ -1,3 +1,4 @@
+import { usesPortFlag } from "../../shared/frameworks";
 import { createServer } from "node:net";
 import type { Listener, PortResult, ProjectConfig } from "../../shared/types";
 import { sockets } from "./macos";
@@ -50,12 +51,7 @@ export async function checkPort(
 export function startup(p: ProjectConfig) {
   const cmd = p.command.trim();
   if (cmd.includes("{port}")) return cmd.replaceAll("{port}", String(p.port));
-  if (
-    !["Next.js", "Vite", "React + Vite", "Vue", "Angular", "Nuxt"].includes(
-      p.framework,
-    )
-  )
-    return cmd;
+  if (!usesPortFlag(p.framework)) return cmd;
   if (/(?:--port[= ]+|-p\s+)\d+/.test(cmd))
     return cmd.replace(/(--port[= ]+|-p\s+)\d+/, (_, flag) => flag + p.port);
   if (

@@ -1,9 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Project, Runtime, Listener, Snapshot } from "../../shared/types";
+import { ProcessTree } from "./tree";
 import { directory } from "./detection";
 import { Discovery, scan } from "./discovery";
-import { environment, signal, processTable, type Proc } from "./macos";
+import {
+  environment,
+  projectEnvironment,
+  signal,
+  processTable,
+  type Proc,
+} from "./macos";
 import { checkPort, startup } from "./ports";
 import type { Projects } from "./projects";
 import type { Settings } from "./settings";
@@ -17,6 +24,7 @@ type Job = {
   opened: boolean;
   exit?: string;
   stopping: boolean;
+  stopError?: string;
 };
 export class Processes {
   private jobs = new Map<string, Job>();
@@ -29,6 +37,7 @@ export class Processes {
   private timer?: NodeJS.Timeout;
   private closed = false;
   private env = environment();
+  private ports = new Set<number>();
   discovery = new Discovery();
   listeners: Listener[] = [];
   problem?: string;
@@ -45,9 +54,7 @@ export class Processes {
     return this.jobs.has(id);
   }
   state(id: string): Runtime {
-    const row = this.listeners.find(
-      (p) => p.kind === "External" && p.projectId === id,
-    );
+    const row = this.discovery.external.get(id);
     if (row && !this.has(id))
       return {
         status: "Running",
@@ -55,14 +62,22 @@ export class Processes {
         actual: row.port,
         since: row.since,
         external: true,
+        listenerKey: row.key,
       };
     const state = this.states.get(id);
     if (
       state?.status === "Port Conflict" &&
-      !this.listeners.some((l) => l.port === this.projects.get(id).port)
+      !this.ports.has(this.projects.get(id).port)
     )
       return { status: "Stopped" };
-    return { ...(state || { status: "Stopped" }), busy: this.busy.has(id) };
+    const candidates = this.has(id)
+      ? undefined
+      : this.discovery.candidates.get(id)?.length;
+    return {
+      ...(state || { status: "Stopped" }),
+      candidates,
+      busy: this.busy.has(id),
+    };
   }
   snapshot(): Snapshot {
     return {
@@ -70,7 +85,7 @@ export class Processes {
         ...p,
         runtime: this.state(p.id),
       })),
-      prefs: this.settings.value,
+      prefs: { ...this.settings.value },
       listeners: this.listeners,
       scannedAt: this.scannedAt,
       problem: this.problem,
@@ -97,7 +112,12 @@ export class Processes {
       : this.settings.value.interval * 1000;
     this.timer = setTimeout(() => {
       this.refresh()
-        .catch(() => {})
+        .catch((error: unknown) => {
+          console.warn(
+            "LocalDeck process scan failed",
+            error instanceof Error ? error.message : "unknown error",
+          );
+        })
         .finally(() => this.monitor());
     }, delay);
   }
@@ -122,6 +142,7 @@ export class Processes {
     const { table, listeners } = await scan();
     if (this.closed) return;
     const owners = new Map<number, string>();
+    const tree = new ProcessTree(table, listeners);
     for (const [id, job] of this.jobs) {
       if (
         !table.has(job.root.pid) &&
@@ -129,25 +150,10 @@ export class Processes {
         job.child.signalCode === null
       )
         continue;
-      const members = new Set<number>();
-      for (const p of job.members)
-        if (table.get(p.pid)?.identity === p.identity) members.add(p.pid);
-      const anchored = [...members].some(
-        (pid) => table.get(pid)?.group === job.root.pid,
-      );
-      let count = -1;
-      while (count !== members.size) {
-        count = members.size;
-        for (const p of table.values())
-          if (
-            p.uid === job.root.uid &&
-            (members.has(p.parent) || (anchored && p.group === job.root.pid))
-          )
-            members.add(p.pid);
-      }
-      job.members = [...members].map((pid) => table.get(pid)!);
-      for (const pid of members) owners.set(pid, id);
-      if (!members.size) {
+      const { members, sockets } = tree.collect(job.root, job.members);
+      job.members = members;
+      for (const member of members) owners.set(member.pid, id);
+      if (!members.length) {
         this.jobs.delete(id);
         const success = job.stopping;
         const error = success
@@ -159,27 +165,31 @@ export class Processes {
         continue;
       }
       const p = this.projects.get(id);
-      const sockets = listeners.filter((x) => members.has(x.pid));
+
       const socket =
         sockets.find((x) => x.port === p.port) ||
         sockets.find((x) => x.port !== 9229 && x.port !== 9230);
       const timeout = !socket && Date.now() - job.start > 90000;
-      const status = job.stopping
-        ? "Stopping"
-        : socket
-          ? "Running"
-          : timeout
-            ? "Error"
-            : "Starting";
+      const status = job.stopError
+        ? "Error"
+        : job.stopping
+          ? "Stopping"
+          : socket
+            ? "Running"
+            : timeout
+              ? "Error"
+              : "Starting";
       this.states.set(id, {
         status,
         pid: socket?.pid || job.root.pid,
         actual: socket?.port,
         since: job.start,
         members: job.members.map(({ pid, name }) => ({ pid, name })),
-        error: timeout
-          ? "No listening port detected. Inspect the logs or stop the command."
-          : undefined,
+        error:
+          job.stopError ??
+          (timeout
+            ? "No listening port detected. Inspect the logs or stop the command."
+            : undefined),
       });
       if (socket && !job.opened && !job.stopping) {
         job.opened = true;
@@ -192,6 +202,7 @@ export class Processes {
     }
     this.discovery.match(listeners, this.projects.all, owners);
     this.listeners = listeners;
+    this.ports = new Set(listeners.map((l) => l.port));
     this.scannedAt = Date.now();
     this.problem = undefined;
     this.change();
@@ -222,7 +233,11 @@ export class Processes {
       if ((await directory(p.directory)) !== p.directory)
         throw Error("The project path changed. Reselect its directory.");
       if (!p.command.trim()) throw Error("Specify a startup command.");
-      const env = await this.env;
+      const env = projectEnvironment(
+        await this.env,
+        p.envNames,
+        this.settings.value.tools,
+      );
       const check = await checkPort(p.port, this.listeners);
       if (!check.available) {
         const error =
@@ -237,7 +252,7 @@ export class Processes {
       }
       if (this.closed) throw Error("LocalDeck is closing.");
       const cmd = startup(p);
-      this.logs.add(id, "$ " + cmd + "\n");
+      this.logs.add(id, "Starting server on port " + p.port + "\n");
       const child = spawn(process.execPath, [this.runner], {
         cwd: p.directory,
         detached: true,
@@ -274,11 +289,18 @@ export class Processes {
       child.once("exit", (code, sig) => {
         job.exit =
           "Command exited (" + (sig || code) + "). See Logs for details.";
-        if (!this.closed) void this.refresh(true).catch(() => {});
+        if (!this.closed)
+          void this.refresh(true).catch((error: unknown) => {
+            console.warn(
+              "LocalDeck process scan failed",
+              error instanceof Error ? error.message : "unknown error",
+            );
+          });
       });
       child.send(cmd);
       this.set(id, { status: "Starting", pid: root.pid, since: job.start });
-    } catch (e: any) {
+    } catch (error) {
+      const e = error instanceof Error ? error : new Error(String(error));
       if (this.states.get(id)?.status !== "Port Conflict") {
         this.set(id, { status: "Error", error: e.message });
         this.logs.add(id, e.message + "\n", "err");
@@ -291,18 +313,49 @@ export class Processes {
     const job = this.jobs.get(id);
     if (!job) throw Error("No managed process is running.");
     job.stopping = true;
+    job.stopError = undefined;
     const port = this.state(id).actual;
     this.set(id, { ...this.state(id), status: "Stopping" });
-    // During graceful termination keep the helper draining stdout until the command exits.
-    const targets = job.members.filter((p) => force || p.pid !== job.root.pid);
-    await signal(targets.reverse(), force ? "SIGKILL" : "SIGTERM");
+    // The helper can exist before the shell or its children appear in ps.
+    // Keep draining pipes and signal each newly verified descendant once.
+    const sent = new Set<string>();
     const deadline = Date.now() + 5000;
-    while (this.has(id) && Date.now() < deadline) {
-      await sleep(160);
-      await this.refresh(true);
+    try {
+      do {
+        const targets = job.members.filter(
+          (p) => p.pid !== job.root.pid && !sent.has(p.identity),
+        );
+        const signalled = await signal(
+          targets.reverse(),
+          force ? "SIGKILL" : "SIGTERM",
+        );
+        for (const identity of signalled) sent.add(identity);
+        await sleep(100);
+        await this.refresh(true);
+      } while (this.has(id) && Date.now() < deadline);
+      if (
+        this.has(id) &&
+        force &&
+        job.members.length === 1 &&
+        job.members[0].identity === job.root.identity
+      ) {
+        await signal([job.root], "SIGKILL");
+        await sleep(100);
+        await this.refresh(true);
+      }
+      if (this.has(id))
+        throw Error("Process is still active. Retry Stop or use Force Kill.");
+    } catch (error) {
+      if (this.has(id)) {
+        job.stopError = error instanceof Error ? error.message : String(error);
+        this.set(id, {
+          ...this.state(id),
+          status: "Error",
+          error: job.stopError,
+        });
+      }
+      throw error;
     }
-    if (this.has(id))
-      throw Error("Process is still active. Use Force Kill to stop it.");
     if (port) {
       for (let i = 0; i < 10; i++) {
         if ((await checkPort(port, this.listeners)).available) return;

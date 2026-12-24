@@ -1,3 +1,4 @@
+import { allowedVariable } from "../../shared/privacy";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir, userInfo } from "node:os";
@@ -13,8 +14,16 @@ async function output(file: string, args: string[]) {
         env: { ...process.env, LC_ALL: "C" },
       })
     ).stdout;
-  } catch (e: any) {
-    if (e.code === 1 && !e.stderr) return String(e.stdout || "");
+  } catch (e) {
+    if (
+      e instanceof Error &&
+      "code" in e &&
+      e.code === 1 &&
+      "stderr" in e &&
+      !e.stderr &&
+      "stdout" in e
+    )
+      return String(e.stdout || "");
     throw e;
   }
 }
@@ -97,7 +106,8 @@ export async function directories(pids: number[]) {
   return map;
 }
 export async function signal(targets: Proc[], signal: NodeJS.Signals) {
-  if (!targets.length) return;
+  const sent: string[] = [];
+  if (!targets.length) return sent;
   const current = await processTable(targets.map((p) => p.pid));
   for (const p of targets) {
     const now = current.get(p.pid);
@@ -112,10 +122,12 @@ export async function signal(targets: Proc[], signal: NodeJS.Signals) {
       continue;
     try {
       process.kill(p.pid, signal);
-    } catch (e: any) {
-      if (e.code !== "ESRCH") throw e;
+      sent.push(p.identity);
+    } catch (e) {
+      if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e;
     }
   }
+  return sent;
 }
 export async function environment() {
   const home = homedir();
@@ -147,21 +159,39 @@ export async function environment() {
     "/opt/homebrew/bin",
     "/usr/local/bin",
     ...versions.map((v) => join(nvm, v, "bin")),
-    // Some GUI-only installations expose pnpm through the desktop developer runtime.
-    join(
-      home,
-      ".cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback",
-    ),
   ];
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: paths.filter(Boolean).join(":"),
-  };
-  for (const key of Object.keys(env))
-    if (
-      /^(ELECTRON_|npm_|PNPM_SCRIPT|NODE_OPTIONS|NO_COLOR|INIT_CWD)/i.test(key)
-    )
-      delete env[key];
+  return [
+    ...new Set(
+      paths
+        .flatMap((path) => path?.split(":") ?? [])
+        .filter((path) => path.startsWith("/")),
+    ),
+  ].join(":");
+}
+export function projectEnvironment(
+  path: string,
+  names: string[],
+  tools = "",
+  source: NodeJS.ProcessEnv = process.env,
+) {
+  const env: NodeJS.ProcessEnv = { PATH: tools ? path + ":" + tools : path };
+  const core = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "NVM_DIR",
+    "VOLTA_HOME",
+    "PNPM_HOME",
+    "NEXT_TELEMETRY_DISABLED",
+  ];
+  for (const key of [...core, ...names.filter(allowedVariable)])
+    if (source[key] !== undefined) env[key] = source[key];
   return env;
 }
 export async function openBrowser(browser: string, url: string) {

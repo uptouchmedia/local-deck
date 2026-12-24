@@ -1,3 +1,4 @@
+import { allowedVariable } from "../../shared/privacy";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Project, ProjectConfig } from "../../shared/types";
@@ -30,15 +31,22 @@ export const configSchema = z.strictObject({
     .regex(/^[^\0\r\n]+$/),
   url: z.string().max(4096),
   autoOpen: z.boolean(),
+  envNames: z
+    .array(
+      z.string().refine(allowedVariable, "Invalid or reserved variable name"),
+    )
+    .max(50),
 });
 export class Projects {
   all: Project[] = [];
+  private index = new Map<string, Project>();
   constructor(private db: Database) {}
   async load() {
     this.all = await this.db.list();
+    this.index = new Map(this.all.map((p) => [p.id, p]));
   }
   get(id: string) {
-    const p = this.all.find((x) => x.id === id);
+    const p = this.index.get(id);
     if (!p) throw Error("Project no longer exists.");
     return p;
   }

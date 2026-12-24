@@ -1,20 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import {
-  Copy,
-  Trash2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Pause,
   Play,
+  Trash2,
 } from "lucide-react";
-import type { LogEntry, Item } from "../shared/types";
+import { useEffect, useRef, useState } from "react";
+import { mergeLogs } from "../shared/logs";
+import type { Item, LogEntry } from "../shared/types";
+import { copy } from "./components/common";
 import { Button } from "./components/ui/button";
 import { call, notify, run } from "./store";
-import { copy } from "./components/common";
 function stamp(e: LogEntry) {
   return new Date(e.at).toTimeString().slice(0, 8);
 }
@@ -93,15 +94,16 @@ export default function Logs({ project }: { project: Item }) {
       else write(entries);
     });
     void run(async () => {
-      const entries = await call("logs", id);
+      const entries = await call("watch", id);
       if (alive && queue) {
-        write([...entries, ...queue]);
+        write(mergeLogs(entries, queue));
         queue = undefined;
       }
     });
     return () => {
       alive = false;
       off();
+      void run(() => call("watch", null));
       observer.disconnect();
       t.dispose();
     };

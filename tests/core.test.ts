@@ -1,3 +1,4 @@
+import { freePorts } from "./ports.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm, access, realpath } from "node:fs/promises";
@@ -57,7 +58,7 @@ async function fixture() {
     wait,
     async close() {
       await service.shutdown(false);
-      db.close();
+      await db.close();
       await rm(dir, { recursive: true, force: true });
     },
   };
@@ -90,14 +91,14 @@ test("detection is static, saved paths unique, preferences persist and removal p
     await settings2.load();
     assert.equal(settings2.value.recent, p.id);
     assert.deepEqual(await db2.list(), [p]);
-    db2.close();
+    await db2.close();
     await f.projects.remove(p.id);
     await access(file);
   } finally {
     await f.close();
   }
 });
-test("local URL restrictions, port templates and bounded logs", () => {
+test("local URL restrictions and bounded logs", () => {
   assert.throws(() => localUrl("https://localhost.bad.example", 80));
   assert.equal(
     localUrl("https://localhost:3000/docs", 3005),
@@ -174,21 +175,20 @@ test("Next.js on real ports", { skip: !process.env.DECK_NEXT }, async () => {
     const { config } = await detect(process.env.DECK_NEXT!);
     assert.equal(config.framework, "Next.js");
     assert.equal(config.manager, "pnpm");
-    for (const port of [3000, 3005])
-      assert.ok((await checkPort(port)).available, "Occupied: " + port);
+    const ports = await freePorts();
+    config.port = ports[0];
     const p = await f.projects.prepare(config);
     await f.projects.save(p);
-    for (const port of [3000, 3005]) {
-      if (port !== 3000) await f.projects.save({ ...p, port });
-      await f.service.action(p.id, port === 3000 ? "start" : "restart");
+    for (const port of ports) {
+      if (port !== ports[0]) await f.projects.save({ ...p, port });
+      await f.service.action(p.id, port === ports[0] ? "start" : "restart");
       await f.wait(() => f.service.state(p.id).actual === port);
       const response = await fetch("http://localhost:" + port);
       assert.match(await response.text(), /LocalDeck integration/);
       assert.ok(f.logs.read(p.id).length > 2);
     }
     await f.service.action(p.id, "stop");
-    for (const port of [3000, 3005])
-      assert.ok((await checkPort(port)).available);
+    for (const port of ports) assert.ok((await checkPort(port)).available);
   } finally {
     await f.close();
   }
@@ -201,7 +201,7 @@ test("leave-running drains pipes and a fresh scan sees an external server", asyn
     const config = (await detect(f.dir)).config;
     const p = await f.projects.prepare({
       ...config,
-      port: 49583,
+      port: (await freePorts(1))[0],
       command:
         "node -e \"setInterval(()=>console.log('tick'),50);require('http').createServer((q,r)=>r.end('live')).listen(0)\"",
     });
@@ -211,6 +211,7 @@ test("leave-running drains pipes and a fresh scan sees an external server", asyn
     const rt = f.service.state(p.id);
     pid = rt.pid;
     assert.notEqual(rt.actual, p.port);
+    await f.service.shutdown(true);
     await f.service.shutdown(true);
     await sleep(300);
     const row = (await scan()).listeners.find((x) => x.pid === pid)!;
@@ -226,6 +227,95 @@ test("leave-running drains pipes and a fresh scan sees an external server", asyn
       );
       if (current) await f.service.discovery.stop(current);
     }
+    await f.close();
+  }
+});
+test("immediate Stop and Restart catch children that start after the first scan", async () => {
+  const f = await fixture();
+  try {
+    const [port] = await freePorts(1);
+    const p = await f.projects.prepare({
+      ...(await detect(f.dir)).config,
+      port,
+      command:
+        "node -e \"require('http').createServer().listen(+process.env.PORT,'127.0.0.1')\"",
+    });
+    await f.projects.save(p);
+    await f.service.action(p.id, "start");
+    await f.service.action(p.id, "stop");
+    assert.equal(f.service.state(p.id).status, "Stopped");
+    assert.ok((await checkPort(port)).available);
+    await f.service.action(p.id, "start");
+    await f.service.action(p.id, "restart");
+    await f.wait(() => f.service.state(p.id).actual === port);
+    await f.service.action(p.id, "stop");
+    assert.ok((await checkPort(port)).available);
+  } finally {
+    await f.close();
+  }
+});
+test("unresponsive server can be force stopped after a recoverable timeout", async () => {
+  const f = await fixture();
+  try {
+    const [port] = await freePorts(1);
+    const p = await f.projects.prepare({
+      ...(await detect(f.dir)).config,
+      port,
+      command:
+        "node -e \"process.on('SIGTERM',()=>{});require('http').createServer().listen(+process.env.PORT,'127.0.0.1')\"",
+    });
+    await f.projects.save(p);
+    await f.service.action(p.id, "start");
+    await f.wait(() => f.service.state(p.id).actual === port);
+    await assert.rejects(f.service.action(p.id, "stop"), /Force Kill/);
+    assert.equal(f.service.state(p.id).status, "Error");
+    assert.equal(f.service.state(p.id).busy, false);
+    await f.service.action(p.id, "kill");
+    assert.ok((await checkPort(port)).available);
+  } finally {
+    for (const p of f.projects.all)
+      if (f.service.has(p.id)) await f.service.action(p.id, "kill");
+    await f.close();
+  }
+});
+test("runner preserves a burst of output and does not echo the startup command", async () => {
+  const f = await fixture();
+  try {
+    const [port] = await freePorts(1);
+    const p = await f.projects.prepare({
+      ...(await detect(f.dir)).config,
+      port,
+      command:
+        "DEMO_TOKEN=test-only node -e \"process.stdout.write('x'.repeat(400000));require('http').createServer().listen(+process.env.PORT,'127.0.0.1')\"",
+    });
+    await f.projects.save(p);
+    await f.service.action(p.id, "start");
+    await f.wait(() => f.service.state(p.id).status === "Running");
+    const entries = f.logs.read(p.id);
+    assert.equal(
+      entries
+        .filter((e) => e.stream === "out")
+        .map((e) => e.text)
+        .join("").length,
+      400000,
+    );
+    assert.ok(!entries.some((e) => e.text.includes("test-only")));
+  } finally {
+    await f.close();
+  }
+});
+test("missing project paths fail before any command starts", async () => {
+  const f = await fixture();
+  try {
+    const project = await f.projects.prepare({
+      ...(await detect(f.dir)).config,
+      command: "exit 1",
+    });
+    await f.projects.save({ ...project, directory: join(f.dir, "removed") });
+    await assert.rejects(f.service.action(project.id, "start"), /ENOENT/);
+    assert.equal(f.service.state(project.id).status, "Error");
+    assert.equal(f.service.has(project.id), false);
+  } finally {
     await f.close();
   }
 });

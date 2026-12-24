@@ -9,6 +9,10 @@ export const prefsSchema = z.strictObject({
     z.literal(""),
     z.string().startsWith("/").endsWith(".app").max(4096),
   ]),
+  tools: z
+    .string()
+    .max(4096)
+    .regex(/^(?:\/[^:\0\r\n]*)?$/),
   quit: z.enum(["leave", "stop"]),
 });
 export class Settings {
@@ -17,6 +21,7 @@ export class Settings {
     recent: "",
     interval: 4,
     browser: "",
+    tools: "",
     quit: "stop",
   };
   constructor(private db: Database) {}

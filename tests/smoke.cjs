@@ -1,5 +1,5 @@
 // Electron integration harness. Only the native picker and consent sheets are automated.
-const { app, dialog, BrowserWindow } = require("electron");
+const { app, dialog } = require("electron");
 const fs = require("node:fs"),
   path = require("node:path");
 const { setTimeout: wait } = require("node:timers/promises");
@@ -10,6 +10,7 @@ const tmp = fs.mkdtempSync(
 const root = path.resolve(__dirname, "..");
 app.getAppPath = () => root;
 app.setPath("userData", tmp);
+const { freePorts } = require("./ports.cjs");
 const fixture = process.env.DECK_NEXT;
 dialog.showOpenDialog = async () => ({ filePaths: [fixture] });
 dialog.showMessageBox = async (_, o) => {
@@ -25,7 +26,7 @@ dialog.showErrorBox = (name, why) => {
 };
 app.on("browser-window-created", (_, win) => {
   const wc = win.webContents;
-  wc.on("console-message", (_, d) => console.log("renderer", d.message));
+  wc.on("console-message", (event) => console.log("renderer", event.message));
   wc.once("did-finish-load", async () => {
     const js = (src) => wc.executeJavaScript(src, true);
     const snap = () => js("window.deck.call('snapshot',null)");
@@ -58,6 +59,18 @@ app.on("browser-window-created", (_, win) => {
     try {
       await until(async () => (await snap()).scannedAt);
       await capture("overview");
+      await assert.rejects(
+        js("window.deck.call('action',{op:'invalid',id:'bad'})"),
+      );
+      await assert.rejects(js("window.deck.call('detect','/')"));
+      await assert.rejects(js("window.deck.call('settings',{tools:'/tmp'})"));
+      assert.equal(await js("typeof window.require"), "undefined");
+      win.setSize(900, 620);
+      const changePort = async (port) =>
+        js(
+          `(()=>{const i=document.querySelector('input[type=number]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,String(${port}));i.dispatchEvent(new Event('input',{bubbles:true}))})()`,
+        );
+
       if (fixture) {
         await click("Add Project");
         await until(() =>
@@ -65,43 +78,74 @@ app.on("browser-window-created", (_, win) => {
             "document.querySelector('input[placeholder=\"npm run dev\"]')?.value==='pnpm run dev'",
           ),
         );
-        await capture("add");
-        await click("Save project");
-        await click("Start");
-        const ready = async (port) =>
-          until(
-            async () => (await snap()).projects[0]?.runtime.actual === port,
+        const [startPort, nextPort] = await freePorts();
+        const blocker = require("node:net").createServer();
+        blocker.listen(0, "127.0.0.1");
+        await require("node:events").once(blocker, "listening");
+        try {
+          await changePort(blocker.address().port);
+          await until(() =>
+            js("!!document.querySelector('[role=dialog] .warn')"),
           );
-        await ready(3000);
-        await capture("running");
-        await click("deck-integrationNext.js");
-        await click("Logs");
-        await until(() => js("!!document.querySelector('.xterm')"));
-        await wait(1500);
-        await capture("logs");
-        await js(
-          "Array.from(document.querySelectorAll('main button')).find(x=>x.textContent==='Settings').click()",
-        );
-        await wait(400);
-        await js(
-          `(()=>{const i=document.querySelector('input[type=number]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'3005');i.dispatchEvent(new Event('input',{bubbles:true}))})()`,
-        );
-        await click("Save & restart");
-        await ready(3005);
-        await capture("details");
-        await click("Stop");
-        await until(
-          async () => (await snap()).projects[0]?.runtime.status === "Stopped",
-        );
-        await click("Ports");
-        await capture("ports");
+          assert.ok(
+            await js(
+              `(()=>{const d=document.querySelector('[role=dialog]');d.scrollTop=d.scrollHeight;return getComputedStyle(d).overflowY==='auto'&&d.querySelector('button[type=submit]').getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom})()`,
+            ),
+          );
+          await capture("add");
+          await changePort(startPort);
+          await click("Save project");
+          await click("Start");
+          const ready = async (port) =>
+            until(
+              async () => (await snap()).projects[0]?.runtime.actual === port,
+            );
+          await ready(startPort);
+          await capture("running");
+          await click("deck-integrationNext.js");
+          await click("Logs");
+          await until(() => js("!!document.querySelector('.xterm')"));
+          await until(async () => {
+            const id = (await snap()).projects[0].id;
+            return js(
+              `window.deck.call("logs","${id}").then(lines=>lines.some(line=>line.text.includes("Listening on ")))`,
+            );
+          });
+          await capture("logs");
+          await js(
+            "Array.from(document.querySelectorAll('main button')).find(x=>x.textContent==='Settings').click()",
+          );
+          await wait(400);
+          await changePort(nextPort);
+          await click("Save & restart");
+          await ready(nextPort);
+          await capture("details");
+          await click("Stop");
+          await until(
+            async () =>
+              (await snap()).projects[0]?.runtime.status === "Stopped",
+          );
+          await click("Ports");
+          await capture("ports");
+          await until(() => js("!!document.querySelector('table')"));
+          assert.equal(
+            await js(
+              "getComputedStyle(document.querySelector('table').parentElement).overflowX",
+            ),
+            "auto",
+          );
+        } finally {
+          blocker.close();
+        }
       }
       console.log("Electron UI passed");
     } catch (e) {
       console.error(e);
-      console.error((await js("document.body.innerText")).slice(0, 700));
-      console.error((await snap().catch(() => ({}))).projects);
+      // Do not dump project settings or unrelated listener metadata to CI logs.
       await capture("failure");
+      app.once("will-quit", () => {
+        process.exitCode = 1;
+      });
       process.exitCode = 1;
     }
     app.quit();

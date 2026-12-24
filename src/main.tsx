@@ -1,23 +1,27 @@
-import { createRoot } from "react-dom/client";
-import { useEffect, useRef } from "react";
 import {
-  LayoutDashboard,
-  FolderKanban,
   Activity,
-  Network,
-  Settings2,
-  Plus,
-  Search,
-  RefreshCw,
-  LoaderCircle,
   AlertCircle,
   ChevronRight,
+  FolderKanban,
+  LayoutDashboard,
+  LoaderCircle,
+  Network,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
 } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
 import { Button } from "./components/ui/button";
-import { set, useDeck, go, update, run, call, type Page } from "./store";
+import { Details } from "./details";
 import "./index.css";
-import { Dashboard, ProjectForm, Details } from "./projects";
-import { Listeners, ProcessDialog, Preferences } from "./system";
+import { Preferences } from "./preferences";
+import { ProcessDialog } from "./process-dialog";
+import { ProjectForm } from "./project-form";
+import { Dashboard } from "./projects";
+import { call, go, run, set, update, useDeck, type Page } from "./store";
+import { Listeners } from "./system";
 const nav = [
   ["Overview", LayoutDashboard],
   ["Projects", FolderKanban],
@@ -26,13 +30,24 @@ const nav = [
   ["Settings", Settings2],
 ] as const;
 function App() {
-  const { data, page, search, detail, form, selected, toast, failure } =
-    useDeck();
+  const data = useDeck((s) => s.data);
+  const page = useDeck((s) => s.page);
+  const search = useDeck((s) => s.search);
+  const detail = useDeck((s) => s.detail);
+  const form = useDeck((s) => s.form);
+  const selected = useDeck((s) => s.selected);
+  const failure = useDeck((s) => s.failure);
   const project = data?.projects.find((p) => p.id === detail);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const off = window.deck.onChange(update);
+    const off = window.deck.onChange((patch) => {
+      const data = useDeck.getState().data;
+      if (data) set({ data: { ...data, ...patch } });
+    });
     void update();
+    return off;
+  }, []);
+  useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       if (document.querySelector("[role=dialog]")) return;
       if (e.metaKey || e.ctrlKey) {
@@ -49,7 +64,6 @@ function App() {
     };
     window.addEventListener("keydown", keys);
     return () => {
-      off();
       window.removeEventListener("keydown", keys);
     };
   }, [detail]);
@@ -205,6 +219,17 @@ function App() {
         <ProjectForm initial={form} onClose={() => set({ form: undefined })} />
       )}
       {data && selected && <ProcessDialog identity={selected} />}
+      <Toast />
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
+
+function Toast() {
+  const toast = useDeck((s) => s.toast);
+  return (
+    <>
+      {" "}
       {toast && (
         <div
           className="toast"
@@ -215,7 +240,6 @@ function App() {
           {toast}
         </div>
       )}
-    </div>
+    </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);

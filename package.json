@@ -1,7 +1,7 @@
 {
   "name": "localdeck",
   "productName": "LocalDeck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Manage local development servers on macOS",
   "author": "LocalDeck",
   "main": "out/desktop/main.js",
@@ -12,13 +12,16 @@
     "start": "electron .",
     "test": "tsc -p tsconfig.desktop.json && tsx --test tests/*.test.ts",
     "package": "pnpm build && install-electron && electron-builder --mac dir && node scripts/sign.cjs",
-    "format": "prettier --write desktop shared src tests scripts *.json *.mts",
-    "test:desktop": "pnpm build && electron tests/smoke.cjs"
+    "format": "prettier --write desktop shared src tests scripts *.json *.mts *.mjs",
+    "test:full": "pnpm lint && pnpm run format:check && node tests/full.cjs",
+    "test:desktop": "pnpm build && electron tests/smoke.cjs",
+    "lint": "eslint desktop shared src tests --max-warnings=0",
+    "format:check": "prettier --check desktop shared src tests scripts *.json *.mts *.mjs"
   },
   "build": {
     "appId": "dev.localdeck.app",
     "directories": {
-      "output": "release"
+      "output": "release/${version}"
     },
     "files": [
       "out/**/*",
@@ -35,6 +38,10 @@
       {
         "from": "out/desktop/runner.js",
         "to": "runner.js"
+      },
+      {
+        "from": "out/desktop/sqlite-worker.js",
+        "to": "sqlite-worker.js"
       }
     ],
     "electronDist": "node_modules/electron/dist"
@@ -69,9 +76,13 @@
     "@xterm/addon-search": "^0.16.0",
     "electron": "45.8.2",
     "electron-builder": "^26.6.0",
-    "simple-icons": "^16"
+    "simple-icons": "^16",
+    "@eslint/js": "^10",
+    "eslint": "^10",
+    "typescript-eslint": "8.76.0"
   },
   "engines": {
     "node": ">=22.13.0"
-  }
+  },
+  "packageManager": "pnpm@11.25.0"
 }

@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
@@ -14,6 +14,7 @@ const projects = sqliteTable("projects", {
   command: text().notNull(),
   port: integer().notNull(),
   url: text().notNull(),
+  envNames: text("env_names", { mode: "json" }).$type<string[]>().notNull(),
   autoOpen: integer("auto_open", { mode: "boolean" }).notNull(),
 });
 const preferences = sqliteTable("preferences", {
@@ -21,21 +22,59 @@ const preferences = sqliteTable("preferences", {
   value: text().notNull(),
 });
 export class Database {
-  private sqlite: DatabaseSync;
+  private worker: Worker;
   private orm;
-  constructor(path: string, root: string) {
-    this.sqlite = new DatabaseSync(path);
-    this.sqlite.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=2500;");
-    if (this.sqlite.prepare("PRAGMA user_version").get()?.user_version === 0)
-      this.sqlite.exec(readFileSync(join(root, "migrations/001.sql"), "utf8"));
-    this.orm = drizzle(async (sql, params, method) => {
-      const stmt = this.sqlite.prepare(sql);
-      if (method === "run") {
-        stmt.run(...params);
-        return { rows: [] };
-      }
-      const rows = stmt.all(...params).map((row) => Object.values(row));
-      return { rows: method === "get" ? rows[0] : rows };
+  private next = 0;
+  private failure?: Error;
+  private pending = new Map<
+    number,
+    { resolve: (rows: unknown[]) => void; reject: (e: Error) => void }
+  >();
+  constructor(
+    path: string,
+    root: string,
+    workerFile = join(root, "out/desktop/sqlite-worker.js"),
+  ) {
+    const migrations = ["001.sql", "002.sql"].map((file) =>
+      readFileSync(join(root, "migrations", file), "utf8"),
+    );
+    this.worker = new Worker(workerFile, { workerData: { path, migrations } });
+    this.worker.on(
+      "message",
+      ({
+        id,
+        rows,
+        error,
+      }: {
+        id: number;
+        rows: unknown[];
+        error?: string;
+      }) => {
+        const request = this.pending.get(id);
+        this.pending.delete(id);
+        if (error) request?.reject(new Error(error));
+        else request?.resolve(rows);
+      },
+    );
+    this.worker.on("error", (error) =>
+      this.fail(error instanceof Error ? error : new Error(String(error))),
+    );
+    this.worker.on("exit", () => this.fail(new Error("Database closed.")));
+    this.orm = drizzle(async (sql, params, method) => ({
+      rows: await this.query(sql, params, method),
+    }));
+  }
+  private fail(error: Error) {
+    this.failure ??= error;
+    for (const request of this.pending.values()) request.reject(error);
+    this.pending.clear();
+  }
+  private query(sql: string, params: unknown[], method: string) {
+    return new Promise<unknown[]>((resolve, reject) => {
+      if (this.failure) return reject(this.failure);
+      const id = ++this.next;
+      this.pending.set(id, { resolve, reject });
+      this.worker.postMessage({ id, sql, params, method });
     });
   }
   list() {
@@ -60,6 +99,6 @@ export class Database {
       .onConflictDoUpdate({ target: preferences.key, set: { value } });
   }
   close() {
-    this.sqlite.close();
+    return this.query("", [], "close");
   }
 }

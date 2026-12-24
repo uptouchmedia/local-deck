@@ -8,6 +8,7 @@ export interface ProjectConfig {
   port: number;
   url: string;
   autoOpen: boolean;
+  envNames: string[];
 }
 export interface Project extends ProjectConfig {
   id: string;
@@ -21,6 +22,8 @@ export type Runtime = {
   since?: number;
   error?: string;
   external?: boolean;
+  listenerKey?: string;
+  candidates?: number;
   busy?: boolean;
   members?: { pid: number; name: string }[];
 };
@@ -40,6 +43,7 @@ export type Preferences = {
   recent: string;
   interval: number;
   browser: string;
+  tools: string;
   quit: "stop" | "leave";
 };
 export type Item = Project & { runtime: Runtime };
@@ -81,6 +85,7 @@ export interface Requests {
   port: [{ port: number; id?: string }, PortResult];
   action: [{ id: string; op: "start" | "stop" | "restart" | "kill" }, void];
   logs: [string, LogEntry[]];
+  watch: [string | null, LogEntry[]];
   clear: [string, void];
   open: [{ id?: string; key?: string }, void];
   stopExternal: [string, void];
@@ -91,6 +96,6 @@ export type Bridge = {
     key: K,
     data: Requests[K][0],
   ) => Promise<Requests[K][1]>;
-  onChange: (fn: () => void) => () => void;
+  onChange: (fn: (patch: Partial<Snapshot>) => void) => () => void;
   onLogs: (fn: (id: string, entries: LogEntry[]) => void) => () => void;
 };

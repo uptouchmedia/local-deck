@@ -2,3 +2,10 @@ allowBuilds:
   electron: true
   esbuild: true
   electron-winstaller: false
+# Keep builder's transitive tools on patched versions until upstream catches up.
+overrides:
+  'tar@7': '8.1.10'
+  'plist@3': '5.0.1'
+  'minimatch@9': '11.0.19'
+  'minimatch@10': '11.0.19'
+  'semver@7': '7.8.6'

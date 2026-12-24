@@ -1,0 +1,4 @@
+BEGIN IMMEDIATE;
+ALTER TABLE projects ADD COLUMN env_names TEXT NOT NULL DEFAULT '[]';
+PRAGMA user_version=2;
+COMMIT;

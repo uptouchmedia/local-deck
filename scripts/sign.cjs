@@ -2,6 +2,8 @@
 const { execFileSync } = require("node:child_process");
 const bundle =
   "release/" +
+  require("../package.json").version +
+  "/" +
   (process.arch === "arm64" ? "mac-arm64" : "mac") +
   "/LocalDeck.app";
 for (const args of [

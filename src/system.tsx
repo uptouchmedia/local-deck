@@ -1,55 +1,24 @@
-import { useState } from "react";
 import {
-  ChevronRight,
   Copy,
   ExternalLink,
-  FolderOpen,
-  Plus,
-  Square,
   Info as InfoIcon,
-  Terminal,
+  Plus,
   Server,
+  Square,
+  Terminal,
 } from "lucide-react";
-import { useDeck, call, run, go, set } from "./store";
+import { useState } from "react";
+import type { Listener } from "../shared/types";
 import {
-  Modal,
   Menu,
   Time,
   Web,
-  Info,
   copy,
   rowUrl,
   type Choice,
 } from "./components/common";
-import { Button } from "./components/ui/button";
-import type { Listener, Preferences as Prefs } from "../shared/types";
-function Kind({ row }: { row: Listener }) {
-  return (
-    <span
-      className={
-        "text-xs rounded px-2 py-1 " +
-        (row.kind === "Managed"
-          ? "text-primary bg-primary/10"
-          : row.kind === "External"
-            ? "text-[#aeafff] bg-[#a6a8ff]/10"
-            : "text-dim bg-muted")
-      }
-    >
-      {row.kind === "Service" ? "Service" : row.kind}
-    </span>
-  );
-}
-function stop(row: Listener) {
-  return run(() =>
-    row.kind === "Managed" && row.projectId
-      ? call("action", { op: "stop", id: row.projectId })
-      : call("stopExternal", row.key),
-  );
-}
-function register(row: Listener) {
-  go("Projects");
-  set({ form: row.key });
-}
+import { Kind, register, stop } from "./listener-actions";
+import { call, go, run, set, useDeck } from "./store";
 export function Listeners({
   preview = false,
   id,
@@ -57,17 +26,27 @@ export function Listeners({
   preview?: boolean;
   id?: string;
 }) {
-  const { page, data, search } = useDeck();
+  const page = useDeck((s) => s.page),
+    data = useDeck((s) => s.data),
+    search = useDeck((s) => s.search);
   const [type, filter] = useState("All");
   const { listeners, projects, scannedAt } = data!;
+  const directory = id
+    ? projects.find((p) => p.id === id)?.directory
+    : undefined;
   const ports = page === "Ports";
-  const name = (r: Listener) =>
-    projects.find((p) => p.id === r.projectId)?.name;
+  const index = new Map(projects.map((p) => [p.id, p]));
+  const name = (r: Listener) => index.get(r.projectId ?? "")?.name;
   const rank = { Managed: 0, External: 1, Service: 2 };
   const rows = listeners
     .filter(
       (r) =>
-        (!id || r.projectId === id) &&
+        (!id ||
+          r.projectId === id ||
+          (r.kind === "External" &&
+            !r.projectId &&
+            directory &&
+            r.cwd === directory)) &&
         (type === "All" || type === r.kind) &&
         (id ||
           preview ||
@@ -134,7 +113,11 @@ export function Listeners({
                       <ExternalLink />,
                       () => run(() => call("open", { key: r.key })),
                     ],
-                    ["Copy URL", <Copy />, () => copy(rowUrl(r, projects))],
+                    [
+                      "Copy URL",
+                      <Copy />,
+                      () => copy(rowUrl(r, index.get(r.projectId ?? ""))),
+                    ],
                   );
                   if (!r.projectId)
                     actions.push([
@@ -201,7 +184,10 @@ export function Listeners({
                     <td>
                       <div className="flex justify-end">
                         {r.kind !== "Service" && !preview && (
-                          <Web identity={r.key} url={rowUrl(r, projects)} />
+                          <Web
+                            identity={r.key}
+                            url={rowUrl(r, index.get(r.projectId ?? ""))}
+                          />
                         )}
                         <Menu items={actions} />
                       </div>
@@ -219,176 +205,6 @@ export function Listeners({
           unrecognized listeners are protected.
         </p>
       )}
-    </>
-  );
-}
-export function ProcessDialog({ identity }: { identity: string }) {
-  const { projects, listeners } = useDeck((s) => s.data!);
-  const row = listeners.find((r) => r.key === identity),
-    close = () => set({ selected: undefined });
-  return (
-    <Modal title="Process details" close={close}>
-      {!row ? (
-        <p>This process is no longer listening.</p>
-      ) : (
-        <>
-          <Info label="Process">
-            {row.name} · PID {row.pid}
-          </Info>
-          <Info label="Source">
-            <Kind row={row} />
-          </Info>
-          <Info label="TCP listener">
-            <code>
-              {row.address}:{row.port}
-            </code>
-          </Info>
-          <Info label="Directory">
-            <code>{row.cwd || "Unavailable"}</code>
-          </Info>
-          <Info label="Uptime">
-            <Time since={row.since} />
-          </Info>
-          {row.projectId && (
-            <Info label="Project">
-              <Button
-                variant="ghost"
-                onClick={() => go("Projects", row.projectId)}
-              >
-                {projects.find((p) => p.id === row.projectId)?.name}
-                <ChevronRight />
-              </Button>
-            </Info>
-          )}
-          {row.kind === "Service" ? (
-            <p className="mt-4">
-              Protected listener. LocalDeck cannot stop it.
-            </p>
-          ) : (
-            <>
-              {row.kind === "External" && (
-                <>
-                  <p className="my-3">
-                    Started outside LocalDeck. Terminal output is unavailable.
-                  </p>
-                  {!!projects.length && (
-                    <select
-                      aria-label="Associate project"
-                      className="w-full mb-3"
-                      value={row.projectId || ""}
-                      onChange={(e) =>
-                        run(
-                          () =>
-                            call("associate", {
-                              id: e.target.value,
-                              key: identity,
-                            }),
-                          "Associated for this process lifetime",
-                        )
-                      }
-                    >
-                      <option disabled value="">
-                        Associate with a project…
-                      </option>
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </>
-              )}
-              <div className="row mt-4">
-                <Web identity={identity} url={rowUrl(row, projects)} />
-                {!row.projectId && (
-                  <Button variant="outline" onClick={() => register(row)}>
-                    Register as project
-                  </Button>
-                )}
-                <Button variant="destructive" onClick={() => stop(row)}>
-                  <Square />
-                  Stop process
-                </Button>
-              </div>
-            </>
-          )}
-        </>
-      )}
-    </Modal>
-  );
-}
-export function Preferences() {
-  const prefs = useDeck((s) => s.data!.prefs);
-  const save = (x: Partial<Prefs>) =>
-    run(() => call("settings", x), "Settings saved");
-  return (
-    <>
-      <h2 className="mb-3">Application</h2>
-      <div className="panel px-5 py-2">
-        <Info label="Default browser">
-          <div className="flex gap-2 items-center">
-            <span className="text-dim text-xs">
-              {prefs.browser || "System default"}
-            </span>
-            {prefs.browser && (
-              <Button variant="ghost" onClick={() => save({ browser: "" })}>
-                Reset
-              </Button>
-            )}
-            <Button
-              variant="outline"
-              onClick={() =>
-                run(async () => {
-                  const browser = await call("browser", null);
-                  if (browser) await save({ browser });
-                })
-              }
-            >
-              <FolderOpen />
-              Choose
-            </Button>
-          </div>
-        </Info>
-        <Info label="Process refresh interval">
-          <select
-            value={prefs.interval}
-            onChange={(e) => save({ interval: Number(e.target.value) })}
-          >
-            {[2, 4, 8, 15, 30, 60].map((v) => (
-              <option key={v} value={v}>
-                {v} seconds
-              </option>
-            ))}
-          </select>
-        </Info>
-        <Info label="When closing LocalDeck">
-          <select
-            value={prefs.quit}
-            onChange={(e) => save({ quit: e.target.value as Prefs["quit"] })}
-          >
-            <option value="stop">Stop managed projects</option>
-            <option value="leave">Leave projects running</option>
-          </select>
-        </Info>
-        <Info label="Project view">
-          <select
-            value={prefs.layout}
-            onChange={(e) =>
-              save({ layout: e.target.value as Prefs["layout"] })
-            }
-          >
-            <option value="grid">Grid</option>
-            <option value="list">List</option>
-          </select>
-        </Info>
-      </div>
-      <p className="mt-4 max-w-[620px]">
-        Closing the window quits LocalDeck. Servers left running will appear as
-        external processes next time. Live logs are available only during the
-        managed session.
-      </p>
-      <p className="mt-6 text-xs">LocalDeck 0.1.0 · Local storage only</p>
     </>
   );
 }
